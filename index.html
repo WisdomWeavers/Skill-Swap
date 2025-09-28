@@ -1,0 +1,1319 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Skill Swap - Nền tảng Trao đổi Kỹ năng</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React, ReactDOM, Babel CDNs -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <style>
+        /* Custom Font */
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #fef3c7; /* light amber background */
+        }
+        /* Style cho thanh cuộn (cho StudyChatbot) */
+        .overflow-y-auto::-webkit-scrollbar {
+            width: 8px;
+        }
+        .overflow-y-auto::-webkit-scrollbar-thumb {
+            background-color: #f9a8d4; /* pink-300 */
+            border-radius: 10px;
+        }
+        .overflow-y-auto::-webkit-scrollbar-track {
+            background: #fff;
+        }
+        .animate-fade-in-down {
+            animation: fadeInDown 0.3s ease-out;
+        }
+        @keyframes fadeInDown {
+            from {
+                opacity: 0;
+                transform: translateY(-20px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+    </style>
+
+    <!-- Global Variables for Canvas Environment -->
+    <script>
+        // Các biến toàn cục này được Canvas environment cung cấp.
+        // Cần đảm bảo chúng được định nghĩa trước khi component React chạy.
+        // Giá trị mặc định được sử dụng cho môi trường không phải Canvas.
+        window.__app_id = typeof __app_id !== 'undefined' ? __app_id : 'default-skillswap-app-id';
+        window.__firebase_config = typeof __firebase_config !== 'undefined' ? __firebase_config : '{}';
+        window.__initial_auth_token = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+    </script>
+
+    <!-- Firebase SDKs (v11.6.1 for modules) -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInWithCustomToken, signInAnonymously, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, doc, setDoc, getDoc, updateDoc, onSnapshot, runTransaction } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        // Expose Firebase functions globally for the Babel/JSX script to use
+        window.firebaseApp = initializeApp;
+        window.getAuth = getAuth;
+        window.signInWithCustomToken = signInWithCustomToken;
+        window.signInAnonymously = signInAnonymously;
+        window.onAuthStateChanged = onAuthStateChanged;
+        window.signOut = signOut;
+        window.getFirestore = getFirestore;
+        window.collection = collection;
+        window.doc = doc;
+        window.setDoc = setDoc;
+        window.getDoc = getDoc;
+        window.updateDoc = updateDoc;
+        window.onSnapshot = onSnapshot;
+        window.runTransaction = runTransaction;
+        
+        // Icon replacement utility
+        window.IconMap = {
+            LogOut: '➡️', Search: '🔍', User: '👤', Zap: '⚡️', Star: '⭐', Clock: '🕒', Trophy: '🏆', 
+            CheckCircle: '✅', Loader: '🔄', AlertCircle: '⚠️', BookOpen: '📖', MessageSquare: '💬', 
+            ExternalLink: '🔗', Send: '✉️', GitBranch: '🌿', Shield: '🛡️', Heart: '❤️', Feather: '✍️', 
+            TrendingUp: '📈', Award: '🏅', UserCheck: '✔️',
+        };
+    </script>
+</head>
+<body>
+    <div id="root">
+        <!-- React App will be rendered here -->
+    </div>
+
+    <!-- React App Script (using Babel to compile JSX) -->
+    <script type="text/babel">
+        const { useState, useEffect, useMemo, useCallback, useRef } = React;
+
+        // --- HÀM THAY THẾ ICON (Dùng Emoji để tránh lỗi import Lucide) ---
+        const Icon = ({ iconName, className, ...props }) => {
+            const IconComponent = ({ className, ...rest }) => (
+                <span className={className} {...rest}>{window.IconMap[iconName] || '❓'}</span>
+            );
+            return <IconComponent className={className} {...props} />;
+        };
+
+        // --- Cấu hình Firebase và Khởi tạo (MANDATORY GLOBALS) ---
+        // KHẮC PHỤC LỖI: __app_id là chuỗi, không cần JSON.parse
+        const appId = window.__app_id; 
+        const firebaseConfig = JSON.parse(window.__firebase_config);
+        const initialAuthToken = window.__initial_auth_token;
+
+        // API Key cho Gemini (để trống vì Canvas cung cấp)
+        const GEMINI_API_KEY = "";
+        const GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent";
+
+        // Khởi tạo Firebase (Sử dụng các hàm global đã expose)
+        let app, db, auth;
+        try {
+            app = window.firebaseApp(firebaseConfig);
+            db = window.getFirestore(app);
+            auth = window.getAuth(app);
+        } catch (error) {
+            console.error("Lỗi khởi tạo Firebase:", error);
+        }
+
+        // Đường dẫn Collections (Public Data - Dữ liệu chia sẻ giữa các người dùng)
+        const COLLECTIONS = {
+            USERS: `/artifacts/${appId}/public/data/skill_swap_users`,
+            SESSIONS: `/artifacts/${appId}/public/data/skill_swap_sessions`
+        };
+
+        // --- HẰNG SỐ ỨNG DỤNG ---
+        const SESSION_COST = 10; 
+        const SESSION_STATUS = {
+            PENDING: 'pending',
+            SCHEDULED: 'scheduled',
+            COMPLETED: 'completed',
+            CANCELLED: 'cancelled',
+        };
+        const GRADES = Array.from({ length: 12 }, (_, i) => i + 1); // Khối 1 đến 12
+
+        // Cấu trúc User Profile
+        const DEFAULT_PROFILE = {
+            uid: '',
+            name: 'Người dùng mới',
+            bio: 'Hãy viết đôi dòng để mọi người hiểu hơn về bạn nhé!',
+            skillsToTeach: [], 
+            skillsToLearn: [], 
+            skillPoints: 50, // Tín chỉ kỹ năng ban đầu
+            ratingSum: 0,
+            ratingCount: 0,
+            sessionsTaught: 0,
+            sessionsLearned: 0,
+            isProfileSetup: false,
+        };
+
+        // --- HÀM HỖ TRỢ CHUNG (Bao gồm API) ---
+
+        /**
+         * Hàm hỗ trợ fetch API với logic thử lại (retry)
+         */
+        const fetchWithRetry = async (url, options, maxRetries = 3) => {
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    const response = await fetch(url, options);
+                    if (!response.ok) {
+                        // Thử đọc nội dung lỗi từ body
+                        let errorBody = "Không thể đọc nội dung lỗi.";
+                        try {
+                            const jsonBody = await response.json();
+                            errorBody = jsonBody.error?.message || JSON.stringify(jsonBody);
+                        } catch {}
+                        throw new Error(`API Error: ${response.status} - ${errorBody}`);
+                    }
+                    return response;
+                } catch (error) {
+                    console.warn(`Fetch thất bại (thử lại lần ${i + 1}/${maxRetries}):`, error.message);
+                    if (i < maxRetries - 1) {
+                        const delay = Math.pow(2, i) * 1000 + Math.random() * 1000;
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                    } else {
+                        throw error; 
+                    }
+                }
+            }
+        };
+
+        /**
+         * Gọi Gemini API để tạo gợi ý dựa trên hồ sơ
+         */
+        const generateAIGuide = async (profile) => {
+            const systemPrompt = "Bạn là một cố vấn học tập AI thân thiện, chuyên phân tích hồ sơ kỹ năng. Hãy tóm tắt hồ sơ của người dùng và đưa ra 3 gợi ý cụ thể (chỉ 3) về: 1) Một kỹ năng mới họ nên học (dựa trên xu hướng); 2) Một kỹ năng họ nên dạy/chia sẻ nhiều hơn; 3) Một chủ đề cần ôn tập (dựa trên các kỹ năng họ muốn học). Sử dụng tiếng Việt. Phản hồi dưới dạng một đoạn văn ngắn gọn, thân thiện.";
+            const userQuery = `Hồ sơ người dùng: 
+                - Tên: ${profile.name}
+                - Kỹ năng có thể dạy: ${profile.skillsToTeach.join(', ') || 'Chưa có'}
+                - Kỹ năng muốn học: ${profile.skillsToLearn.join(', ') || 'Chưa có'}`;
+
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+            };
+
+            try {
+                const response = await fetchWithRetry(`${GEMINI_API_URL}?key=${GEMINI_API_KEY}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                const result = await response.json();
+                const text = result.candidates?.[0]?.content?.parts?.[0]?.text;
+                return text || "Lỗi: Không thể nhận gợi ý từ AI.";
+            } catch (e) {
+                console.error("Lỗi gọi Gemini API:", e);
+                return `Lỗi hệ thống: Không thể kết nối với AI. (${e.message})`;
+            }
+        };
+
+        /**
+         * Gọi Gemini API để chat hỗ trợ học tập
+         */
+        const sendChatQuery = async (chatHistory) => {
+            const systemPrompt = "Bạn là một trợ lý học tập AI chuyên nghiệp và thân thiện. Phản hồi của bạn cần ngắn gọn, tập trung vào việc giải đáp thắc mắc học tập, và sử dụng tiếng Việt.";
+            
+            // Chuyển đổi lịch sử chat sang định dạng API
+            const contents = chatHistory.map(msg => ({ 
+                role: msg.sender === 'user' ? 'user' : 'model', 
+                parts: [{ text: msg.text }] 
+            }));
+
+            const payload = {
+                contents: contents,
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+            };
+
+            try {
+                const response = await fetchWithRetry(`${GEMINI_API_URL}?key=${GEMINI_API_KEY}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                const result = await response.json();
+                const text = result.candidates?.[0]?.content?.parts?.[0]?.text;
+                return text || "Lỗi: Không thể nhận phản hồi từ Chatbot.";
+            } catch (e) {
+                console.error("Lỗi gọi Chatbot API:", e);
+                return `Lỗi hệ thống Chatbot: ${e.message}`;
+            }
+        };
+
+        // --- THUẬT TOÁN GHÉP CẶP ---
+        const calculateMatchScore = (userProfile, potentialPartner) => {
+            const commonSkills = potentialPartner.skillsToTeach.filter(skill =>
+                userProfile.skillsToLearn.includes(skill)
+            );
+            if (commonSkills.length === 0) return 0;
+            const baseScore = commonSkills.length * 10;
+            const avgRating = potentialPartner.ratingCount > 0
+                ? potentialPartner.ratingSum / potentialPartner.ratingCount
+                : 3.0; 
+            const ratingBonus = avgRating * 5;
+            return baseScore + ratingBonus;
+        };
+
+
+        // --- COMPONENT CHÍNH: APP ---
+
+        const App = () => {
+            // --- STATE QUẢN LÝ ỨNG DỤNG ---
+            const [userId, setUserId] = useState(null);
+            const [profile, setProfile] = useState(DEFAULT_PROFILE);
+            const [allUsers, setAllUsers] = useState([]);
+            const [sessions, setSessions] = useState([]);
+            const [activeTab, setActiveTab] = useState('match'); 
+            const [isLoading, setIsLoading] = useState(true);
+            const [searchQuery, setSearchQuery] = useState('');
+            const [toastMessage, setToastMessage] = useState(null);
+            const [isAuthReady, setIsAuthReady] = useState(false);
+            const [profileLoaded, setProfileLoaded] = useState(false);
+
+            // Review States (Chỉ giữ lại state Chat)
+            const [aiGuide, setAiGuide] = useState("Nhấn nút để nhận hướng dẫn và gợi ý học tập từ AI!");
+            const [isAiLoading, setIsAiLoading] = useState(false);
+            const [chatHistory, setChatHistory] = useState([{ sender: 'ai', text: 'Chào bạn! Tôi là StudyBot. Bạn có thắc mắc gì về bài học, công thức hay khái niệm không? Hãy hỏi tôi nhé!' }]);
+
+            // --- EFFECT: XỬ LÝ AUTHENTICATION VÀ FIRESTORE LISTENERS ---
+            useEffect(() => {
+                if (!app) { setIsLoading(false); return; }
+
+                const handleAuth = async () => {
+                    try {
+                        if (initialAuthToken) {
+                            await window.signInWithCustomToken(auth, initialAuthToken);
+                        } else {
+                            await window.signInAnonymously(auth);
+                        }
+                    } catch (e) {
+                        console.error("Lỗi đăng nhập:", e);
+                        setIsAuthReady(true);
+                        setIsLoading(false);
+                    }
+                };
+
+                const unsubscribeAuth = window.onAuthStateChanged(auth, async (user) => {
+                    if (user) {
+                        setUserId(user.uid);
+                        setIsAuthReady(true); 
+                        try {
+                            const userProfile = await getOrCreateUserProfile(user.uid);
+                            setProfile(userProfile);
+                            setProfileLoaded(true);
+                        } catch (e) {
+                            console.error("Lỗi tải hồ sơ người dùng:", e);
+                            setProfileLoaded(false); 
+                        }
+                    } else {
+                        setUserId(null);
+                        setIsAuthReady(true);
+                        setProfileLoaded(true);
+                    }
+                    setIsLoading(false);
+                });
+
+                handleAuth();
+                return () => unsubscribeAuth();
+            }, []);
+
+            // Effect: Listener cho All Users & Sessions
+            useEffect(() => {
+                if (!db || !profileLoaded || !userId) return; 
+
+                const usersRef = window.collection(db, COLLECTIONS.USERS);
+                const unsubscribeUsers = window.onSnapshot(usersRef, (snapshot) => {
+                    const usersList = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                    setAllUsers(usersList);
+                    // Cập nhật profile hiện tại nếu có thay đổi từ bên ngoài (ví dụ: điểm SP)
+                    const updatedProfile = usersList.find(u => u.uid === userId);
+                    if(updatedProfile) setProfile(updatedProfile);
+                }, (error) => {
+                    console.error("Lỗi lấy danh sách người dùng:", error);
+                });
+
+                const sessionsRef = window.collection(db, COLLECTIONS.SESSIONS);
+                const unsubscribeSessions = window.onSnapshot(sessionsRef, (snapshot) => {
+                    const sessionList = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                    const userSessions = sessionList.filter(s => s.teacherId === userId || s.learnerId === userId);
+                    setSessions(userSessions);
+                }, (error) => {
+                    console.error("Lỗi lấy danh sách buổi học:", error);
+                });
+
+                return () => {
+                    unsubscribeUsers();
+                    unsubscribeSessions();
+                };
+            }, [profileLoaded, userId]);
+            
+            // --- HÀM XỬ LÝ DATA / UTILITIES ---
+            const getOrCreateUserProfile = async (userId) => {
+                if (!db) return DEFAULT_PROFILE; 
+                const userRef = window.doc(db, COLLECTIONS.USERS, userId);
+                try {
+                    const docSnap = await window.getDoc(userRef);
+                    if (docSnap.exists()) {
+                        return docSnap.data();
+                    } else {
+                        const newProfile = { ...DEFAULT_PROFILE, uid: userId };
+                        await window.setDoc(userRef, newProfile);
+                        return newProfile;
+                    }
+                } catch (e) {
+                    console.error("Lỗi khi lấy/tạo hồ sơ:", e);
+                    throw e;
+                }
+            };
+
+            const showToast = (message, type = 'success') => {
+                setToastMessage({ message, type });
+                setTimeout(() => setToastMessage(null), 3000);
+            };
+
+            // --- HÀM XỬ LÝ CORE APP LOGIC ---
+
+            const handleProfileUpdate = async (newProfileData) => {
+                if (!userId || !db) return;
+                setIsLoading(true);
+                const userRef = window.doc(db, COLLECTIONS.USERS, userId);
+                try {
+                    await window.setDoc(userRef, {
+                        ...profile,
+                        ...newProfileData,
+                        isProfileSetup: true,
+                    }, { merge: true }); // Dùng merge để không ghi đè các trường đếm
+                    setProfile(prev => ({ ...prev, ...newProfileData, isProfileSetup: true }));
+                    showToast("Hồ sơ đã được cập nhật thành công!", 'success');
+                } catch (e) {
+                    console.error("Lỗi cập nhật hồ sơ:", e);
+                    showToast("Lỗi khi cập nhật hồ sơ.", 'error');
+                } finally {
+                    setIsLoading(false);
+                }
+            };
+
+            const handleBookSession = async (teacherId, skillToLearn) => {
+                if (!userId || !db) return showToast("Lỗi hệ thống hoặc chưa đăng nhập.", 'error');
+                if (profile.skillPoints < SESSION_COST) return showToast(`Không đủ Skill Points! Cần ${SESSION_COST} SP.`, 'error');
+                if (userId === teacherId) return showToast("Bạn không thể tự học với chính mình.", 'error');
+
+                setIsLoading(true);
+                const newSessionRef = window.doc(window.collection(db, COLLECTIONS.SESSIONS));
+                
+                const newSession = {
+                    teacherId: teacherId,
+                    learnerId: userId,
+                    skill: skillToLearn,
+                    pointsCost: SESSION_COST,
+                    status: SESSION_STATUS.PENDING,
+                    confirmationTeacher: false,
+                    confirmationLearner: false,
+                    rating: null,
+                    createdAt: new Date().toISOString(),
+                };
+
+                try {
+                    await window.runTransaction(db, async (transaction) => {
+                        const learnerRef = window.doc(db, COLLECTIONS.USERS, userId);
+                        const learnerDoc = await transaction.get(learnerRef);
+
+                        if (!learnerDoc.exists()) throw new Error("Hồ sơ người học không tồn tại!");
+                        
+                        const currentPoints = learnerDoc.data().skillPoints || 0;
+                        if (currentPoints < SESSION_COST) throw new Error("Không đủ Skill Points.");
+
+                        // 1. Trừ điểm của người học
+                        transaction.update(learnerRef, {
+                            skillPoints: currentPoints - SESSION_COST,
+                        });
+
+                        // 2. Tạo Session mới (PENDING)
+                        transaction.set(newSessionRef, newSession);
+                    });
+                    
+                    showToast(`Đã đặt lịch học ${skillToLearn} thành công! Chờ người dạy xác nhận.`, 'success');
+                    setActiveTab('sessions');
+                } catch (e) {
+                    console.error("Lỗi giao dịch đặt lịch:", e.message);
+                    showToast(`Lỗi đặt lịch: ${e.message}`, 'error');
+                } finally {
+                    setIsLoading(false);
+                }
+            };
+
+            const handleConfirmSession = async (sessionId) => {
+                if (!db) return;
+                setIsLoading(true);
+                const sessionRef = window.doc(db, COLLECTIONS.SESSIONS, sessionId);
+
+                try {
+                    await window.runTransaction(db, async (transaction) => {
+                        const sessionDoc = await transaction.get(sessionRef);
+                        if (!sessionDoc.exists()) throw new Error("Buổi học không tồn tại.");
+                        const session = sessionDoc.data();
+                        if (session.status === SESSION_STATUS.COMPLETED) return;
+
+                        const isLearner = session.learnerId === userId;
+                        const isTeacher = session.teacherId === userId;
+
+                        let updateData = {};
+                        if (isLearner) updateData.confirmationLearner = true;
+                        else if (isTeacher) updateData.confirmationTeacher = true;
+                        else throw new Error("Không có quyền xác nhận.");
+
+                        transaction.update(sessionRef, updateData);
+
+                        const bothConfirmed = (isLearner && session.confirmationTeacher) || (isTeacher && session.confirmationLearner);
+
+                        if (bothConfirmed) {
+                            const teacherRef = window.doc(db, COLLECTIONS.USERS, session.teacherId);
+                            const learnerRef = window.doc(db, COLLECTIONS.USERS, session.learnerId);
+                            
+                            transaction.update(sessionRef, { status: SESSION_STATUS.COMPLETED, completionDate: new Date().toISOString() });
+                            
+                            // CỘNG ĐIỂM cho Teacher & Cập nhật số lượng sessions
+                            const teacherDoc = await transaction.get(teacherRef);
+                            if (teacherDoc.exists()) {
+                                transaction.update(teacherRef, {
+                                    skillPoints: teacherDoc.data().skillPoints + session.pointsCost,
+                                    sessionsTaught: (teacherDoc.data().sessionsTaught || 0) + 1,
+                                });
+                            }
+                            
+                            // Cập nhật số lượng sessions Learned cho Learner
+                            const learnerDoc = await transaction.get(learnerRef);
+                            if (learnerDoc.exists()) {
+                                 transaction.update(learnerRef, {
+                                    sessionsLearned: (learnerDoc.data().sessionsLearned || 0) + 1,
+                                });
+                            }
+
+                            showToast("Buổi học đã HOÀN THÀNH! Skill Points đã được trao đổi.", 'success');
+                        } else {
+                            showToast("Đã xác nhận thành công. Chờ bên còn lại xác nhận.", 'info');
+                        }
+                    });
+                } catch (e) {
+                    console.error("Lỗi giao dịch xác nhận buổi học:", e.message);
+                    showToast(`Lỗi: ${e.message}`, 'error');
+                } finally {
+                    setIsLoading(false);
+                }
+            };
+
+            const handleRateTeacher = async (sessionId, ratingValue) => {
+                if (!db) return;
+                setIsLoading(true);
+
+                try {
+                    await window.runTransaction(db, async (transaction) => {
+                        const sessionRef = window.doc(db, COLLECTIONS.SESSIONS, sessionId);
+                        const sessionDoc = await transaction.get(sessionRef);
+
+                        if (!sessionDoc.exists() || sessionDoc.data().rating !== null) {
+                            throw new Error("Buổi học không tồn tại hoặc đã được đánh giá.");
+                        }
+                        const session = sessionDoc.data();
+                        const teacherRef = window.doc(db, COLLECTIONS.USERS, session.teacherId);
+
+                        if (session.learnerId !== userId) throw new Error("Bạn không có quyền đánh giá.");
+
+                        // 1. Cập nhật rating trong Session
+                        transaction.update(sessionRef, { rating: ratingValue });
+
+                        // 2. Cập nhật thống kê rating của Teacher
+                        const teacherDoc = await transaction.get(teacherRef);
+                        if (teacherDoc.exists()) {
+                            const currentSum = teacherDoc.data().ratingSum || 0;
+                            const currentCount = teacherDoc.data().ratingCount || 0;
+                            
+                            transaction.update(teacherRef, {
+                                ratingSum: currentSum + ratingValue,
+                                ratingCount: currentCount + 1,
+                            });
+                        }
+                    });
+                    showToast("Đánh giá thành công! Cảm ơn bạn.", 'success');
+                } catch (e) {
+                    console.error("Lỗi đánh giá:", e.message);
+                    showToast(`Lỗi: ${e.message}`, 'error');
+                } finally {
+                    setIsLoading(false);
+                }
+            };
+            
+            const handleSendChat = async (message) => {
+                if (!message.trim()) return;
+
+                const newUserMessage = { sender: 'user', text: message };
+                setChatHistory(prev => [...prev, newUserMessage, { sender: 'ai', text: '...' }]);
+                
+                try {
+                    const historyForApi = [...chatHistory, newUserMessage];
+                    const aiResponseText = await sendChatQuery(historyForApi);
+                    
+                    setChatHistory(prev => {
+                        const updated = [...prev];
+                        updated.pop(); // Xóa tin nhắn '...'
+                        updated.push({ sender: 'ai', text: aiResponseText });
+                        return updated;
+                    });
+                } catch (e) {
+                     setChatHistory(prev => {
+                        const updated = [...prev];
+                        updated.pop();
+                        updated.push({ sender: 'ai', text: `Lỗi kết nối: ${e.message}` });
+                        return updated;
+                    });
+                }
+            };
+            
+            // --- LOGIC TÍNH TOÁN (MEMOIZED) ---
+
+            // 1. Danh sách ghép cặp kỹ năng
+            const matchedPartners = useMemo(() => {
+                if (!profile.isProfileSetup) return [];
+
+                const potentialPartners = allUsers
+                    .filter(user => user.uid !== userId && user.isProfileSetup)
+                    .map(partner => ({
+                        ...partner,
+                        matchScore: calculateMatchScore(profile, partner),
+                        avgRating: partner.ratingCount > 0 ? (partner.ratingSum / partner.ratingCount).toFixed(1) : '3.0',
+                    }))
+                    .filter(partner => partner.matchScore > 0)
+                    .sort((a, b) => b.matchScore - a.matchScore);
+
+                if (!searchQuery) return potentialPartners;
+
+                const lowerCaseQuery = searchQuery.toLowerCase();
+                return potentialPartners.filter(partner => {
+                    const skillMatch = partner.skillsToTeach.some(skill => skill.toLowerCase().includes(lowerCaseQuery));
+                    const nameMatch = partner.name.toLowerCase().includes(lowerCaseQuery);
+                    return skillMatch || nameMatch;
+                });
+
+            }, [allUsers, profile, userId, searchQuery]);
+
+            // 2. Bảng xếp hạng (Leaderboard)
+            const leaderboard = useMemo(() => {
+                return allUsers
+                    .filter(user => user.ratingCount > 0)
+                    .map(user => ({
+                        ...user,
+                        avgRating: (user.ratingSum / user.ratingCount).toFixed(1),
+                    }))
+                    .sort((a, b) => {
+                        const ratingA = a.ratingSum / a.ratingCount;
+                        const ratingB = b.ratingSum / b.ratingCount;
+                        if (ratingB !== ratingA) return ratingB - ratingA;
+                        return b.ratingCount - a.ratingCount;
+                    })
+                    .slice(0, 10);
+            }, [allUsers]);
+
+            // 3. Hệ thống Huy hiệu (Badges)
+            const BadgesSection = () => {
+                const userRating = profile.ratingCount > 0 ? profile.ratingSum / profile.ratingCount : 0;
+
+                const availableBadges = [
+                    { id: 'starter', title: 'Người Khởi Đầu', description: 'Hoàn thành thiết lập hồ sơ cá nhân.', condition: profile.isProfileSetup, icon: 'Feather', color: 'text-gray-500' },
+                    { id: 'firstTeach', title: 'Giáo Viên Tập Sự', description: 'Hoàn thành buổi dạy đầu tiên.', condition: (profile.sessionsTaught || 0) >= 1, icon: 'UserCheck', color: 'text-blue-400' },
+                    { id: 'tenTeach', title: 'Nhà Giáo dục', description: 'Hoàn thành 10 buổi dạy.', condition: (profile.sessionsTaught || 0) >= 10, icon: 'Trophy', color: 'text-indigo-600' },
+                    { id: 'fiveLearn', title: 'Người Ham Học', description: 'Hoàn thành 5 buổi học.', condition: (profile.sessionsLearned || 0) >= 5, icon: 'BookOpen', color: 'text-pink-400' },
+                    { id: 'topRated', title: 'Đánh Giá Cao', description: 'Đánh giá trung bình từ 4.5 sao trở lên.', condition: userRating >= 4.5 && profile.ratingCount >= 5, icon: 'Star', color: 'text-yellow-500' },
+                    { id: 'skillMaster', title: 'Bậc Thầy Kỹ Năng', description: 'Có trên 5 kỹ năng để dạy.', condition: profile.skillsToTeach.length >= 5, icon: 'Award', color: 'text-green-500' },
+                    { id: 'highRoller', title: 'Người Tiềm Lực', description: 'Sở hữu trên 100 Skill Points.', condition: profile.skillPoints >= 100, icon: 'TrendingUp', color: 'text-red-500' },
+                ];
+
+                return (
+                    <div className="p-4 bg-white rounded-2xl shadow-lg border border-gray-100">
+                        <h3 className="text-2xl font-bold text-blue-500 mb-4 flex items-center">
+                            <Icon iconName="Shield" className="w-6 h-6 mr-2 text-pink-400" /> Huy hiệu Thành Tích
+                        </h3>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            {availableBadges.map(badge => (
+                                <div key={badge.id} className={`p-4 rounded-xl transition-all duration-300 ${badge.condition ? 'bg-amber-100 border-2 border-amber-300 shadow-md' : 'bg-gray-50 border border-gray-200 opacity-60'}`}>
+                                    <div className="flex items-center">
+                                        <Icon iconName={badge.icon} className={`w-8 h-8 mr-3 ${badge.color} ${badge.condition ? 'fill-current' : ''}`} />
+                                        <div>
+                                            <p className={`font-bold ${badge.condition ? 'text-gray-900' : 'text-gray-500'}`}>{badge.title}</p>
+                                            <p className="text-xs text-gray-600">{badge.description}</p>
+                                        </div>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                );
+            };
+
+            // --- COMPONENTS UI CON ---
+            
+            // Component: Loading State
+            const LoadingSpinner = () => (
+                <div className="flex flex-col justify-center items-center h-full min-h-[300px]">
+                    <Icon iconName="Loader" className="animate-spin h-12 w-12 text-blue-400 text-3xl" />
+                    <p className="mt-4 text-gray-700 font-semibold">Đang tải dữ liệu...</p>
+                </div>
+            );
+
+            // Component: Toast Message
+            const Toast = ({ message, type }) => {
+                const typeClasses = {
+                    success: 'bg-green-500',
+                    error: 'bg-red-500',
+                    info: 'bg-indigo-500',
+                }[type] || 'bg-gray-500';
+                
+                const iconName = {
+                    success: 'CheckCircle',
+                    error: 'AlertCircle',
+                    info: 'Clock',
+                }[type] || 'AlertCircle';
+                
+                return (
+                    <div className={`fixed top-4 right-4 z-50 p-4 ${typeClasses} text-white rounded-xl shadow-lg transition-opacity duration-300 animate-fade-in-down flex items-center`}>
+                        <Icon iconName={iconName} className="w-5 h-5 mr-2" />
+                        {message}
+                    </div>
+                );
+            };
+            
+            // Component: AI Guide Section
+            const AIGuideSection = () => {
+                const fetchGuide = async () => {
+                    setIsAiLoading(true);
+                    const guide = await generateAIGuide(profile);
+                    setAiGuide(guide);
+                    setIsAiLoading(false);
+                };
+
+                return (
+                    <div className="p-6 bg-pink-100/50 rounded-2xl shadow-inner space-y-4 border border-pink-200">
+                        <h3 className="text-xl font-bold text-pink-500 flex items-center">
+                            <Icon iconName="Zap" className="w-5 h-5 mr-2" /> Cố vấn Học tập AI (Gemini)
+                        </h3>
+                        
+                        <div className={`p-4 rounded-xl text-gray-700 text-sm ${isAiLoading ? 'bg-white/50' : 'bg-white'}`}>
+                            {isAiLoading ? (
+                                <div className="flex items-center">
+                                    <Icon iconName="Loader" className="animate-spin w-4 h-4 mr-2 text-pink-400" />
+                                    Đang phân tích hồ sơ và đưa ra gợi ý...
+                                </div>
+                            ) : (
+                                <p className="whitespace-pre-wrap">{aiGuide}</p>
+                            )}
+                        </div>
+
+                        <button
+                            onClick={fetchGuide}
+                            disabled={isAiLoading}
+                            className="w-full bg-pink-400 text-white p-3 rounded-xl font-semibold hover:bg-pink-500 transition duration-150 shadow-md flex items-center justify-center disabled:opacity-50"
+                        >
+                            <Icon iconName="Zap" className="w-4 h-4 mr-2" />
+                            {isAiLoading ? "Đang nhận gợi ý..." : "Nhận Gợi ý Học tập Mới"}
+                        </button>
+                    </div>
+                );
+            };
+
+            // Component: Vietjack Content Section (Đã thay thế bằng liên kết tĩnh)
+            const VietjackSection = () => {
+                return (
+                    <div className="p-6 bg-blue-100/50 rounded-2xl shadow-inner space-y-4 border border-blue-200">
+                        <h3 className="text-xl font-bold text-blue-500 flex items-center">
+                            <Icon iconName="BookOpen" className="w-5 h-5 mr-2" /> Tài liệu Ôn tập Vietjack
+                        </h3>
+                        
+                        <p className="text-gray-700 text-sm">
+                            Nhấn vào khối lớp tương ứng để truy cập nhanh các tài liệu ôn tập trực tiếp từ trang Vietjack.com. Các liên kết sẽ mở ra trong tab mới.
+                        </p>
+
+                        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-3 max-h-80 overflow-y-auto pr-2">
+                            {GRADES.map(grade => (
+                                <a
+                                    key={grade}
+                                    href={`https://vietjack.com/#collapse${grade}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="p-3 text-center border border-blue-300 rounded-xl shadow-md bg-white hover:bg-blue-200/50 transition duration-150 font-bold text-sm text-blue-700 hover:text-blue-800 flex items-center justify-center"
+                                >
+                                    Khối {grade} <Icon iconName="ExternalLink" className="w-3 h-3 ml-1" />
+                                </a>
+                            ))}
+                        </div>
+                        
+                        <a href="https://vietjack.com/" target="_blank" rel="noopener noreferrer" className="block text-sm text-center text-gray-500 hover:text-blue-500 pt-2 font-medium">
+                            Truy cập Trang chủ Vietjack.com
+                        </a>
+                    </div>
+                );
+            };
+
+            // Component: Chatbot Hỗ trợ Học tập
+            const StudyChatbot = () => {
+                const [inputMessage, setInputMessage] = useState('');
+                const chatEndRef = useRef(null);
+
+                useEffect(() => {
+                    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+                }, [chatHistory]);
+
+                const handleSubmit = (e) => {
+                    e.preventDefault();
+                    if (inputMessage.trim() && chatHistory.slice(-1)[0]?.text !== '...') {
+                        handleSendChat(inputMessage);
+                        setInputMessage('');
+                    }
+                };
+
+                return (
+                    <div className="p-6 bg-white rounded-2xl shadow-xl space-y-4 border border-gray-200">
+                         <h3 className="text-xl font-bold text-pink-500 flex items-center">
+                            <Icon iconName="MessageSquare" className="w-5 h-5 mr-2" /> Chatbot Hỗ trợ Học tập (StudyBot)
+                        </h3>
+                        
+                        {/* Chat Display */}
+                        <div className="h-80 overflow-y-auto p-3 border rounded-xl bg-gray-50/50 space-y-4">
+                            {chatHistory.map((msg, index) => (
+                                <div key={index} className={`flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
+                                    <div className={`max-w-xs md:max-w-md p-3 rounded-xl text-sm shadow-md ${
+                                        msg.sender === 'user' 
+                                            ? 'bg-blue-300/80 text-gray-900 rounded-br-none' 
+                                            : 'bg-pink-300/80 text-gray-900 rounded-tl-none'
+                                    }`}>
+                                        {msg.text === '...' ? (
+                                            <div className="flex items-center">
+                                                <Icon iconName="Loader" className="animate-spin w-4 h-4 mr-2 text-gray-700" />
+                                                Đang trả lời...
+                                            </div>
+                                        ) : (
+                                            <p className="whitespace-pre-wrap">{msg.text}</p>
+                                        )}
+                                    </div>
+                                </div>
+                            ))}
+                            <div ref={chatEndRef} />
+                        </div>
+
+                        {/* Chat Input */}
+                        <form onSubmit={handleSubmit} className="flex space-x-3">
+                            <input
+                                type="text"
+                                value={inputMessage}
+                                onChange={(e) => setInputMessage(e.target.value)}
+                                className="flex-grow p-3 border border-gray-300 rounded-xl focus:ring-pink-400 focus:border-pink-400"
+                                placeholder="Hỏi về bài tập, công thức, hoặc khái niệm..."
+                                disabled={chatHistory.slice(-1)[0]?.text === '...'}
+                            />
+                            <button
+                                type="submit"
+                                className="bg-blue-400 text-white p-3 rounded-xl hover:bg-blue-500 transition duration-150 shadow-md disabled:opacity-50"
+                                disabled={!inputMessage.trim() || chatHistory.slice(-1)[0]?.text === '...'}
+                            >
+                                <Icon iconName="Send" className="w-5 h-5" />
+                            </button>
+                        </form>
+                    </div>
+                );
+            };
+
+            // Component: Profile Editor
+            const ProfileEditor = ({ onUpdate }) => {
+                const [name, setName] = useState(profile.name);
+                const [bio, setBio] = useState(profile.bio);
+                const [teachInput, setTeachInput] = useState('');
+                const [learnInput, setLearnInput] = useState('');
+                const [teachSkills, setTeachSkills] = useState(profile.skillsToTeach);
+                const [learnSkills, setLearnSkills] = useState(profile.skillsToLearn);
+
+                const addSkill = (input, setInput, list, setList) => {
+                    const skill = input.trim();
+                    if (skill && skill.length > 2 && !list.map(s => s.toLowerCase()).includes(skill.toLowerCase())) {
+                        setList([...list, skill]);
+                        setInput('');
+                    }
+                };
+
+                const removeSkill = (skillToRemove, list, setList) => {
+                    setList(list.filter(skill => skill !== skillToRemove));
+                };
+
+                const handleSubmit = () => {
+                    onUpdate({
+                        name,
+                        bio,
+                        skillsToTeach: teachSkills,
+                        skillsToLearn: learnSkills,
+                    });
+                };
+
+                return (
+                    <div className="p-6 bg-white rounded-2xl shadow-xl space-y-6 max-w-2xl mx-auto">
+                        <h2 className="text-3xl font-bold text-pink-500 border-b pb-2">Hồ sơ cá nhân</h2>
+                        
+                        <div className="p-3 bg-blue-50 rounded-xl">
+                            <p className="text-sm font-medium text-blue-700">ID Người dùng (Để người khác tìm kiếm):</p>
+                            <p className="font-mono text-xs text-blue-400 break-all select-all">{userId}</p>
+                        </div>
+
+                        {/* Các trường nhập liệu */}
+                        <div className="space-y-4">
+                            <label className="block text-sm font-medium text-gray-700">Tên của bạn</label>
+                            <input type="text" value={name} onChange={(e) => setName(e.target.value)}
+                                className="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-pink-400 focus:ring-pink-400 p-3 border"
+                                placeholder="Ví dụ: Nguyễn Văn A" />
+                        </div>
+                        <div className="space-y-4">
+                            <label className="block text-sm font-medium text-gray-700">Giới thiệu bản thân (Bio)</label>
+                            <textarea value={bio} onChange={(e) => setBio(e.target.value)} rows="3"
+                                className="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-pink-400 focus:ring-pink-400 p-3 border"
+                                placeholder="Tôi là một học sinh giỏi toán và muốn học lập trình web..." />
+                        </div>
+
+                        <SkillInput
+                            title="Kỹ năng bạn có thể DẠY"
+                            placeholder="Ví dụ: Toán lớp 12, Tiếng Anh giao tiếp"
+                            skills={teachSkills} input={teachInput} setInput={setTeachInput}
+                            addSkill={(i) => addSkill(i, setTeachInput, teachSkills, setTeachSkills)}
+                            removeSkill={(s) => removeSkill(s, teachSkills, setTeachSkills)}
+                            skillColor="pink"
+                        />
+
+                        <SkillInput
+                            title="Kỹ năng bạn muốn HỌC"
+                            placeholder="Ví dụ: Lập trình Python, Lịch sử thế giới"
+                            skills={learnSkills} input={learnInput} setInput={setLearnInput}
+                            addSkill={(i) => addSkill(i, setLearnInput, learnSkills, setLearnSkills)}
+                            removeSkill={(s) => removeSkill(s, learnSkills, setLearnSkills)}
+                            skillColor="blue"
+                        />
+
+                        <button
+                            onClick={handleSubmit}
+                            className="w-full bg-blue-400 text-white p-3 rounded-xl font-semibold hover:bg-blue-500 transition duration-150 shadow-md transform hover:scale-[1.01]"
+                        >
+                            Lưu Hồ sơ
+                        </button>
+                        
+                        <BadgesSection />
+                    </div>
+                );
+            };
+            
+            // Component: Skill Input Helper (Pastel theme)
+            const SkillInput = ({ title, placeholder, skills, input, setInput, addSkill, removeSkill, skillColor }) => {
+                const bgColor = skillColor === 'pink' ? 'bg-pink-100/70 text-pink-700' : 'bg-blue-100/70 text-blue-700';
+                const buttonColor = skillColor === 'pink' ? 'bg-pink-400 hover:bg-pink-500' : 'bg-blue-400 hover:bg-blue-500';
+
+                return (
+                    <div className="space-y-3 p-4 border rounded-xl bg-gray-50">
+                        <label className="block text-base font-bold text-gray-800">{title}</label>
+                        <div className="flex space-x-2">
+                            <input type="text" value={input} onChange={(e) => setInput(e.target.value)}
+                                onKeyPress={(e) => e.key === 'Enter' && addSkill(input)}
+                                className="flex-grow rounded-lg border-gray-300 shadow-sm p-3 text-sm border focus:border-pink-400"
+                                placeholder={placeholder}
+                            />
+                            <button onClick={() => addSkill(input)}
+                                className={`text-white px-4 py-2 rounded-xl text-sm font-semibold transition ${buttonColor}`}
+                            >
+                                Thêm
+                            </button>
+                        </div>
+                        <div className="flex flex-wrap gap-2 mt-2 min-h-[30px]">
+                            {skills.length === 0 && <span className="text-gray-400 text-sm italic">Chưa có kỹ năng nào.</span>}
+                            {skills.map((skill, index) => (
+                                <span key={index}
+                                    className={`inline-flex items-center px-3 py-1 text-xs font-medium rounded-full cursor-pointer hover:opacity-90 transition ${bgColor} shadow-sm`}
+                                    onClick={() => removeSkill(skill)}
+                                >
+                                    {skill} <span className="ml-1 font-bold">×</span>
+                                </span>
+                            ))}
+                        </div>
+                    </div>
+                );
+            };
+
+            // Component: Match Card (Tìm bạn học)
+            const MatchCard = ({ partner }) => {
+                const skillsToLearnFromPartner = partner.skillsToTeach.filter(skill =>
+                    profile.skillsToLearn.includes(skill)
+                );
+
+                return (
+                    <div className="bg-white p-6 rounded-2xl shadow-xl border border-blue-100 flex flex-col justify-between transition-all duration-300 hover:shadow-2xl hover:ring-2 hover:ring-pink-200">
+                        <div>
+                            <div className="flex items-center mb-3">
+                                <div className="w-12 h-12 bg-pink-400 rounded-full flex items-center justify-center text-white font-bold text-xl mr-3 shadow-lg">
+                                    {partner.name[0]}
+                                </div>
+                                <div>
+                                    <h3 className="text-xl font-bold text-gray-900 truncate">{partner.name}</h3>
+                                    <p className="text-sm text-gray-500">Match Score: <span className="font-semibold text-pink-500">{partner.matchScore.toFixed(0)}</span></p>
+                                </div>
+                            </div>
+
+                            <div className="my-3 flex items-center text-sm font-semibold text-gray-700">
+                                 <Icon iconName="Star" className="w-4 h-4 text-yellow-500 mr-1 text-base" />
+                                Đánh giá TB: <span className="ml-1 text-gray-800">{partner.avgRating}</span> ({partner.ratingCount} lượt)
+                            </div>
+
+                            <p className="text-sm text-gray-600 mb-4 italic line-clamp-2">"{partner.bio}"</p>
+
+                            <div className="mb-4">
+                                <p className="font-semibold text-blue-500 mb-1">Kỹ năng có thể dạy bạn:</p>
+                                <div className="flex flex-wrap gap-2">
+                                    {skillsToLearnFromPartner.map(skill => (
+                                        <span key={skill} className="px-3 py-1 text-xs bg-pink-100/80 text-pink-700 rounded-full font-medium shadow-sm">
+                                            {skill}
+                                        </span>
+                                    ))}
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="mt-4 pt-4 border-t border-gray-100">
+                            {skillsToLearnFromPartner.length > 0 ? (
+                                skillsToLearnFromPartner.map(skill => (
+                                    <button
+                                        key={`btn-${skill}`}
+                                        onClick={() => handleBookSession(partner.uid, skill)}
+                                        className="w-full bg-blue-400 text-white py-2 mt-2 rounded-xl text-sm font-bold hover:bg-blue-500 transition shadow-md flex items-center justify-center transform hover:scale-[1.02]"
+                                    >
+                                        <Icon iconName="Zap" className="w-4 h-4 mr-2" /> Đặt lịch học {skill} (-{SESSION_COST} SP)
+                                    </button>
+                                ))
+                            ) : (
+                                <p className="text-pink-500 text-sm font-medium">Không tìm thấy kỹ năng chung.</p>
+                            )}
+                        </div>
+                    </div>
+                );
+            };
+            
+            // Component: Review Section (Ôn Tập)
+            const ReviewSection = () => (
+                <div className="p-4 md:p-8 bg-white rounded-2xl shadow-xl space-y-8 max-w-6xl mx-auto">
+                    <h2 className="text-3xl font-bold text-blue-500 border-b pb-2 flex items-center">
+                        <Icon iconName="CheckCircle" className="w-8 h-8 mr-3 text-pink-400 text-xl" /> 
+                        Khu vực Ôn Tập & Hướng Dẫn Kỹ năng
+                    </h2>
+
+                    {/* 1. AI Guide Section */}
+                    <AIGuideSection />
+
+                    {/* 2. Vietjack Content Section (Đã cập nhật) */}
+                    <VietjackSection />
+
+                    {/* 3. Study Chatbot Section */}
+                    <StudyChatbot />
+                </div>
+            )
+
+            // --- RENDERING TABS ---
+
+            const renderContent = () => {
+                if (isLoading || (isAuthReady && !profileLoaded)) return <LoadingSpinner />;
+                if (!userId) return <p className="text-center p-8 text-lg text-red-600">Lỗi xác thực. Vui lòng thử lại.</p>;
+                
+                // Buộc người dùng cập nhật hồ sơ trước
+                if (activeTab !== 'profile' && !profile.isProfileSetup) {
+                    return (
+                        <div className="max-w-xl mx-auto mt-10 p-8 bg-pink-50 border-4 border-pink-300 rounded-2xl shadow-2xl text-center">
+                            <h2 className="text-2xl font-bold text-pink-700 mb-4">Chào mừng đến với Skill Swap!</h2>
+                            <p className="text-gray-700 mb-6">
+                                Bạn cần hoàn thành hồ sơ cá nhân để có thể tìm kiếm bạn học và nhận Huy hiệu.
+                            </p>
+                            <button onClick={() => setActiveTab('profile')} className="bg-blue-400 text-white p-3 rounded-xl font-semibold hover:bg-blue-500 transition shadow-md">
+                                Thiết lập Hồ sơ ngay
+                            </button>
+                        </div>
+                    );
+                }
+
+                switch (activeTab) {
+                    case 'profile':
+                        // Pass a memoized profile data or ensure profile is up-to-date
+                        return <ProfileEditor profile={profile} onUpdate={handleProfileUpdate} />;
+
+                    case 'match':
+                        return (
+                            <div>
+                                <h2 className="text-3xl font-extrabold text-blue-500 mb-6">Tìm kiếm & Ghép cặp Kỹ năng</h2>
+                                <div className="mb-6">
+                                    <input
+                                        type="text"
+                                        value={searchQuery}
+                                        onChange={(e) => setSearchQuery(e.target.value)}
+                                        className="block w-full rounded-full border-gray-300 shadow-xl focus:border-pink-400 focus:ring-pink-400 p-4 border text-lg"
+                                        placeholder="Tìm kiếm theo Kỹ năng Dạy hoặc Tên (Ví dụ: 'Python', 'Giải Toán')"
+                                    />
+                                </div>
+
+                                {matchedPartners.length === 0 ? (
+                                    <div className="p-8 text-center bg-pink-50 rounded-2xl border-pink-200 border">
+                                        <Icon iconName="Search" className="w-12 h-12 mx-auto text-pink-400 mb-4 text-3xl" />
+                                        <p className="text-lg font-medium text-gray-600">
+                                            {searchQuery ? `Không tìm thấy kết quả nào cho "${searchQuery}".` : "Không tìm thấy bạn học phù hợp. Hãy cập nhật kỹ năng muốn học!"}
+                                        </p>
+                                    </div>
+                                ) : (
+                                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                                        {matchedPartners.map(partner => (
+                                            <MatchCard key={partner.uid} partner={partner} />
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        );
+
+                    case 'sessions':
+                        const sortedSessions = sessions.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+                        return (
+                            <div>
+                                <h2 className="text-3xl font-extrabold text-pink-500 mb-6">Quản lý Buổi học Trao đổi</h2>
+                                
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                    {sortedSessions.length > 0 ? (
+                                        sortedSessions.map(session => (
+                                            <SessionCard
+                                                key={session.id}
+                                                session={session}
+                                                userProfile={profile}
+                                                partnerProfile={allUsers.find(u => u.uid === (session.learnerId === userId ? session.teacherId : session.learnerId))}
+                                                handleConfirmSession={handleConfirmSession}
+                                                handleRateTeacher={handleRateTeacher}
+                                                userId={userId}
+                                            />
+                                        ))
+                                    ) : (
+                                        <div className="p-8 text-center bg-blue-50 rounded-2xl md:col-span-2 border border-blue-200">
+                                            <Icon iconName="Clock" className="w-12 h-12 mx-auto text-blue-400 mb-4 text-3xl" />
+                                            <p className="text-lg font-medium text-gray-600">
+                                                Bạn chưa có buổi trao đổi nào. Hãy tìm kiếm bạn học!
+                                            </p>
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        );
+
+                    case 'leaderboard':
+                        return (
+                            <div>
+                                <h2 className="text-3xl font-extrabold text-blue-500 mb-6">Bảng Vinh Danh Người Chia Sẻ</h2>
+                                <div className="max-w-3xl mx-auto bg-white rounded-2xl shadow-xl overflow-hidden">
+                                    <div className="p-4 bg-pink-400 text-white font-bold grid grid-cols-4 gap-2 text-sm md:text-base">
+                                        <span>#</span>
+                                        <span className="col-span-2">Tên Người Chia Sẻ</span>
+                                        <span className="flex justify-end items-center"><Icon iconName="Star" className="w-4 h-4 mr-1 text-base" /> Rating TB</span>
+                                    </div>
+                                    {leaderboard.map((user, index) => (
+                                        <div
+                                            key={user.uid}
+                                            className={`p-4 grid grid-cols-4 gap-2 items-center border-b last:border-b-0 ${user.uid === userId ? 'bg-amber-50 font-bold' : 'hover:bg-gray-50'}`}
+                                        >
+                                            <span className="text-lg font-extrabold text-blue-500 flex items-center">
+                                                {index < 3 && <Icon iconName="Trophy" className={`w-5 h-5 mr-1 ${index === 0 ? 'text-yellow-500' : index === 1 ? 'text-gray-400' : 'text-pink-500'}`} />}
+                                                {index + 1}
+                                            </span>
+                                            <span className="col-span-2 text-gray-800 truncate">{user.name}</span>
+                                            <span className="flex justify-end items-center text-lg font-semibold text-yellow-600">
+                                                {user.avgRating} <span className="text-sm text-gray-500 ml-1">({user.ratingCount})</span>
+                                            </span>
+                                        </div>
+                                    ))}
+                                    {leaderboard.length === 0 && <p className="p-4 text-center text-gray-500">Chưa có đủ dữ liệu xếp hạng.</p>}
+                                </div>
+                            </div>
+                        );
+                    case 'review':
+                        return <ReviewSection />;
+
+                    default:
+                        return null;
+                }
+            };
+
+            return (
+                <div className="min-h-screen bg-amber-50 font-inter"> 
+                    {toastMessage && <Toast message={toastMessage.message} type={toastMessage.type} />}
+
+                    {/* Header / Navigation */}
+                    <header className="sticky top-0 z-10 bg-white shadow-lg">
+                        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex justify-between items-center">
+                            <h1 className="text-3xl font-extrabold cursor-pointer" onClick={() => setActiveTab('match')}>
+                                <span className="text-blue-500">Skill</span><span className="text-pink-500">Swap</span> 
+                            </h1>
+                            <div className="hidden md:flex items-center space-x-6">
+                                <NavLink iconName="Search" label="Tìm Bạn Học" active={activeTab === 'match'} onClick={() => setActiveTab('match')} />
+                                <NavLink iconName="Clock" label="Buổi Học" active={activeTab === 'sessions'} onClick={() => setActiveTab('sessions')} />
+                                <NavLink iconName="CheckCircle" label="Ôn Tập" active={activeTab === 'review'} onClick={() => setActiveTab('review')} />
+                                <NavLink iconName="Trophy" label="Bảng Vinh Danh" active={activeTab === 'leaderboard'} onClick={() => setActiveTab('leaderboard')} />
+                                <NavLink iconName="User" label="Hồ Sơ" active={activeTab === 'profile'} onClick={() => setActiveTab('profile')} />
+                            </div>
+                            <div className="flex items-center space-x-4">
+                                <div className="flex items-center text-lg font-bold text-pink-600 border border-pink-400 p-2 rounded-full bg-pink-100/50 shadow-inner">
+                                    <Icon iconName="Zap" className="w-5 h-5 mr-1" />
+                                    {profile.skillPoints} SP
+                                </div>
+                                <button 
+                                    title="Đăng xuất" 
+                                    className="p-2 rounded-full text-gray-500 hover:text-red-500 transition hover:bg-red-50"
+                                    onClick={() => window.signOut(auth).then(() => setUserId(null))}
+                                >
+                                    <Icon iconName="LogOut" className="w-6 h-6" />
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* Mobile Navigation */}
+                        <div className="md:hidden flex justify-around border-t border-gray-100 py-2">
+                            <NavLink iconName="Search" label="Tìm" active={activeTab === 'match'} onClick={() => setActiveTab('match')} isMobile />
+                            <NavLink iconName="Clock" label="Học" active={activeTab === 'sessions'} onClick={() => setActiveTab('sessions')} isMobile />
+                            <NavLink iconName="CheckCircle" label="Ôn" active={activeTab === 'review'} onClick={() => setActiveTab('review')} isMobile />
+                            <NavLink iconName="Trophy" label="Top" active={activeTab === 'leaderboard'} onClick={() => setActiveTab('leaderboard')} isMobile />
+                            <NavLink iconName="User" label="Tôi" active={activeTab === 'profile'} onClick={() => setActiveTab('profile')} isMobile />
+                        </div>
+                    </header>
+
+                    {/* Main Content */}
+                    <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+                        {renderContent()}
+                        
+                        {/* Footer thông tin User ID */}
+                        <div className="mt-12 p-4 text-center text-xs text-gray-400 border-t pt-4">
+                            <p>Ứng dụng được phát triển bằng React, Tailwind, Firebase Firestore và Gemini API.</p>
+                            <p>ID Tài khoản của bạn: {userId || 'Đang xác thực...'}</p>
+                        </div>
+                    </main>
+                </div>
+            );
+        };
+
+        // Component helper for Nav links
+        const NavLink = ({ iconName, label, active, onClick, isMobile = false }) => {
+            const baseClasses = "flex items-center transition duration-150 rounded-full";
+            const desktopClasses = "px-4 py-2 text-sm font-medium";
+            const mobileClasses = "flex-col p-2 text-xs";
+            
+            return (
+                <button
+                    onClick={onClick}
+                    className={`${baseClasses} ${isMobile ? mobileClasses : desktopClasses} ${
+                        active 
+                            ? 'text-blue-500 bg-blue-100/50 font-bold shadow-inner' 
+                            : 'text-gray-500 hover:text-pink-500 hover:bg-pink-50'
+                    }`}
+                >
+                    <Icon iconName={iconName} className={`w-5 h-5 ${!isMobile && 'mr-2'}`} />
+                    <span className={isMobile ? 'mt-1' : ''}>{label}</span>
+                </button>
+            );
+        };
+
+        // Component: Session Card (Buổi học)
+        const SessionCard = ({ session, userProfile, partnerProfile, handleConfirmSession, handleRateTeacher, userId }) => {
+            if (!partnerProfile) return null;
+
+            const isLearner = session.learnerId === userProfile.uid;
+            const actionText = isLearner ? `Học ${session.skill} từ` : `Dạy ${session.skill} cho`;
+            
+            const statusDetails = {
+                [SESSION_STATUS.PENDING]: { text: 'CHỜ XÁC NHẬN', classes: 'bg-blue-100 text-blue-700 border-blue-300' },
+                [SESSION_STATUS.COMPLETED]: { text: 'HOÀN THÀNH', classes: 'bg-green-100 text-green-700 border-green-300' },
+                [SESSION_STATUS.CANCELLED]: { text: 'ĐÃ HỦY', classes: 'bg-red-100 text-red-700 border-red-300' },
+            }[session.status] || { text: 'LỖI', classes: 'bg-gray-100 text-gray-700 border-gray-300' };
+
+            const confirmationNeeded = session.status !== SESSION_STATUS.COMPLETED && (
+                (isLearner && !session.confirmationLearner) ||
+                (!isLearner && !session.confirmationTeacher)
+            );
+
+            const actionButton = confirmationNeeded && (
+                <button
+                    onClick={() => handleConfirmSession(session.id)}
+                    className="w-full bg-pink-400 text-white py-2 rounded-xl text-sm font-semibold hover:bg-pink-500 transition shadow-md mt-3 transform hover:scale-[1.01]"
+                >
+                    {isLearner ? 'Xác nhận Đã Học' : 'Xác nhận Đã Dạy'}
+                </button>
+            );
+
+            const ratingComponent = isLearner && session.status === SESSION_STATUS.COMPLETED && session.rating === null && (
+                <div className="mt-4 p-4 bg-yellow-50 rounded-xl border border-yellow-200">
+                    <p className="font-bold text-sm mb-2 text-yellow-800">Đánh giá người dạy:</p>
+                    <div className="flex justify-center space-x-2">
+                        {[1, 2, 3, 4, 5].map(star => (
+                            <span
+                                key={star}
+                                onClick={() => handleRateTeacher(session.id, star)}
+                                className={`w-7 h-7 cursor-pointer transition-colors text-gray-300 hover:text-yellow-400 text-xl`}
+                            >
+                                <Icon iconName="Star" className={session.rating !== null && star <= session.rating ? 'text-yellow-400' : ''} /> 
+                            </span>
+                        ))}
+                    </div>
+                </div>
+            );
+            
+            return (
+                <div className="bg-white p-6 rounded-2xl shadow-lg border border-gray-100 hover:shadow-xl transition-shadow">
+                    <div className="flex items-start justify-between mb-3 border-b pb-3">
+                        <h4 className="text-xl font-bold text-gray-900 flex-1">{actionText} <span className="text-blue-500">{partnerProfile.name}</span></h4>
+                        <span className={`ml-4 px-3 py-1 text-xs font-semibold rounded-full border ${statusDetails.classes}`}>
+                            {statusDetails.text}
+                        </span>
+                    </div>
+                    
+                    <div className="text-sm space-y-2">
+                        <p className="flex items-center"><Icon iconName="Zap" className="w-4 h-4 mr-2 text-pink-500" /> Chi phí: <span className="font-bold ml-1 text-red-500">{session.pointsCost} SP</span></p>
+                        <p className="flex items-center"><Icon iconName="Clock" className="w-4 h-4 mr-2 text-blue-500" /> Ngày đặt: {new Date(session.createdAt).toLocaleDateString('vi-VN')}</p>
+                        
+                        <div className="pt-2">
+                            <p className="font-medium text-gray-700 mb-1">Trạng thái xác nhận:</p>
+                            <div className="flex space-x-4">
+                                <span className={`text-xs p-1 rounded font-medium ${session.confirmationLearner ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
+                                    Học sinh: {session.confirmationLearner ? '✓ Đã xác nhận' : '✗ Chờ xác nhận'}
+                                </span>
+                                <span className={`text-xs p-1 rounded font-medium ${session.confirmationTeacher ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
+                                    Giáo viên: {session.confirmationTeacher ? '✓ Đã xác nhận' : '✗ Chờ xác nhận'}
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+
+                    {actionButton}
+                    
+                    {session.status === SESSION_STATUS.COMPLETED && session.rating !== null && isLearner && (
+                        <p className="mt-3 text-sm font-semibold text-pink-600 flex items-center">
+                            <Icon iconName="Star" className="w-4 h-4 mr-1" /> Bạn đã đánh giá: {session.rating}/5
+                        </p>
+                    )}
+                    
+                    {ratingComponent}
+                </div>
+            );
+        };
+
+        // Utility function stubs (not needed in this context, but kept for completeness)
+        const base64ToArrayBuffer = (base64) => new ArrayBuffer(0);
+        const pcmToWav = (pcm16, sampleRate) => new Blob([], { type: 'audio/wav' });
+
+
+        // FIX: Cập nhật từ ReactDOM.render sang ReactDOM.createRoot (React 18)
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
